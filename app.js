@@ -237,6 +237,70 @@
       var editingTplId = null;
       var activeTplSetName = 'Teams';
       var customTplSetNames = ['Teams'];
+      var draggingTaskIdx = null;
+      var draggingTplIdx = null;
+
+      // 當兩筆階段/範本互換順序時，若首行是 "Week N"，自動同步為新的 "Week <newOrder>"
+      function updateTimelineWeekNumber(rawTimeline, oldWk, newWk) {
+        var lines = String(rawTimeline || ('Week ' + newWk)).split('\n');
+        var first = (lines[0] || '').trim();
+        if (/^Week\s+\d+$/i.test(first)) {
+          lines[0] = 'Week ' + newWk;
+        }
+        return lines.join('\n');
+      }
+
+      // 重新排列範本階段順序 (fromIdx -> toIdx)
+      function reorderTemplateList(tplName, fromIdx, toIdx) {
+        var list = getSortedTemplates(tplName);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length || fromIdx === toIdx) return;
+        var moved = list.splice(fromIdx, 1)[0];
+        list.splice(toIdx, 0, moved);
+        var now = Date.now();
+        var ops = list.map(function (item, i) {
+          var newWk = i + 1;
+          var oldWk = Number(item.week) || Number(item.order) || newWk;
+          var newTl = updateTimelineWeekNumber(item.timeline, oldWk, newWk);
+          return sync.save(COL_TEMPLATES, item._id, {
+            order: newWk,
+            week: newWk,
+            timeline: newTl,
+            updatedAt: now + i
+          });
+        });
+        run(Promise.all(ops));
+      }
+
+      // 重新排列新人讀書計畫階段順序 (fromIdx -> toIdx)，並保留原位置的起訖日期區間
+      function reorderHireTaskList(hireId, fromIdx, toIdx) {
+        var activeTpl = getActiveTemplateForHire(hireId);
+        var list = getHireTasks(hireId, activeTpl);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx >= list.length || toIdx >= list.length || fromIdx === toIdx) return;
+        // 記下原本每個位置 (slot) 的週次與起訖日期，讓對調後的項目直接承接該週的日期區間
+        var slotMeta = list.map(function (item, idx) {
+          return {
+            week: idx + 1,
+            startDate: item.data.startDate || '',
+            endDate: item.data.endDate || ''
+          };
+        });
+        var moved = list.splice(fromIdx, 1)[0];
+        list.splice(toIdx, 0, moved);
+        var now = Date.now();
+        var ops = list.map(function (item, i) {
+          var slot = slotMeta[i];
+          var oldWk = Number(item.data.week) || (i + 1);
+          var newTl = updateTimelineWeekNumber(item.data.timeline, oldWk, slot.week);
+          return sync.save(COL_TASKS, item.id, {
+            week: slot.week,
+            timeline: newTl,
+            startDate: slot.startDate,
+            endDate: slot.endDate,
+            updatedAt: now + i
+          });
+        });
+        run(Promise.all(ops));
+      }
 
       var confirmModal = $('confirmModal');
       var confirmModalMsg = $('confirmModalMsg');
@@ -722,21 +786,29 @@
         tableWrap.hidden = false;
         emptyTaskState.hidden = true;
 
-        filtered.forEach(function (item) {
+        var canReorderTasks = canWrite && selectedFilter === 'all' && filtered.length > 1;
+
+        filtered.forEach(function (item, idx) {
           var id = item.id;
           var t = item.data;
           var wk = Number(t.week) || 1;
           var stKey = TASK_STATUS_META[t.status] ? t.status : 'pending';
           var stMeta = TASK_STATUS_META[stKey];
 
-          // 1. Timeline + 內嵌時間範圍 (Start Date ~ End Date)
+          // 1. Timeline + 拖曳把手 + 內嵌時間範圍 (Start Date ~ End Date)
           var rawLines = String(t.timeline || ('Week ' + wk)).split('\n');
           var mainWeekLabel = (rawLines[0] || ('Week ' + wk)).trim();
           var subWeekLabel = rawLines.slice(1).join('\n').trim();
           var tdTimeline = h('td', { class: 'align-top space-y-1.5' });
-          tdTimeline.appendChild(h('div', {},
-            h('span', { class: 'badge badge-primary font-semibold px-3 py-2.5 text-xs rounded-lg', text: mainWeekLabel })
-          ));
+          var badgeRow = h('div', { class: 'flex items-center gap-1.5' });
+          if (canReorderTasks) {
+            badgeRow.appendChild(h('span', {
+              class: 'drag-handle text-base-content/40 hover:text-primary px-0.5',
+              title: i18n.t('按住拖曳以調整週次順序', 'Drag to reorder week')
+            }, h('i', { class: 'fa-solid fa-grip-vertical text-xs', 'aria-hidden': 'true' })));
+          }
+          badgeRow.appendChild(h('span', { class: 'badge badge-primary font-semibold px-3 py-2.5 text-xs rounded-lg', text: mainWeekLabel }));
+          tdTimeline.appendChild(badgeRow);
           if (subWeekLabel) {
             tdTimeline.appendChild(h('div', { class: 'text-[11px] text-base-content/70 whitespace-pre-line', text: subWeekLabel }));
           }
@@ -856,16 +928,43 @@
           }
 
           if (canWrite) {
+            var upLbl = i18n.t('上移一週 (對調)', 'Move Up');
+            var downLbl = i18n.t('下移一週 (對調)', 'Move Down');
             var editLbl = i18n.t('編輯階段項目', 'Edit Stage');
             var delLbl = i18n.t('刪除階段項目', 'Delete Stage');
-            var rowActions = h('div', { class: 'flex items-center justify-center gap-1 pt-0.5' },
+            var rowActions = h('div', { class: 'flex items-center justify-center gap-0.5 pt-0.5 flex-wrap' });
+            if (canReorderTasks) {
+              var upBtn = h('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-xs btn-square',
+                'aria-label': upLbl,
+                title: upLbl,
+                onclick: function () { reorderHireTaskList(selectedHireId, idx, idx - 1); }
+              }, h('i', { class: 'fa-solid fa-arrow-up text-xs', 'aria-hidden': 'true' }));
+              if (idx === 0) upBtn.disabled = true;
+
+              var downBtn = h('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-xs btn-square',
+                'aria-label': downLbl,
+                title: downLbl,
+                onclick: function () { reorderHireTaskList(selectedHireId, idx, idx + 1); }
+              }, h('i', { class: 'fa-solid fa-arrow-down text-xs', 'aria-hidden': 'true' }));
+              if (idx === filtered.length - 1) downBtn.disabled = true;
+
+              rowActions.appendChild(upBtn);
+              rowActions.appendChild(downBtn);
+            }
+            rowActions.appendChild(
               h('button', {
                 type: 'button',
                 class: 'btn btn-ghost btn-xs btn-square',
                 'aria-label': editLbl,
                 title: editLbl,
                 onclick: function () { openTaskModal(id, t); }
-              }, h('i', { class: 'fa-regular fa-pen-to-square', 'aria-hidden': 'true' })),
+              }, h('i', { class: 'fa-regular fa-pen-to-square', 'aria-hidden': 'true' }))
+            );
+            rowActions.appendChild(
               h('button', {
                 type: 'button',
                 class: 'btn btn-ghost btn-xs btn-square text-base-content/60 hover:text-error',
@@ -884,6 +983,44 @@
           }
 
           var tr = h('tr', { class: 'hover:bg-base-200/40' }, tdTimeline, tdPhase, tdTopics, tdResources, tdRemarks, tdStatus);
+          if (canReorderTasks) {
+            tr.setAttribute('draggable', 'true');
+            tr.addEventListener('dragstart', function (ev) {
+              if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'SELECT' || ev.target.tagName === 'BUTTON')) {
+                ev.preventDefault();
+                return;
+              }
+              draggingTaskIdx = idx;
+              tr.classList.add('dragging-row');
+              if (ev.dataTransfer) {
+                ev.dataTransfer.effectAllowed = 'move';
+                ev.dataTransfer.setData('text/plain', String(idx));
+              }
+            });
+            tr.addEventListener('dragend', function () {
+              draggingTaskIdx = null;
+              tr.classList.remove('dragging-row');
+              taskTableBody.querySelectorAll('.drag-over-row').forEach(function (el) { el.classList.remove('drag-over-row'); });
+            });
+            tr.addEventListener('dragover', function (ev) {
+              if (draggingTaskIdx === null || draggingTaskIdx === idx) return;
+              ev.preventDefault();
+              if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+              tr.classList.add('drag-over-row');
+            });
+            tr.addEventListener('dragleave', function () {
+              tr.classList.remove('drag-over-row');
+            });
+            tr.addEventListener('drop', function (ev) {
+              ev.preventDefault();
+              tr.classList.remove('drag-over-row');
+              var from = draggingTaskIdx;
+              draggingTaskIdx = null;
+              if (from !== null && from !== idx) {
+                reorderHireTaskList(selectedHireId, from, idx);
+              }
+            });
+          }
           taskTableBody.appendChild(tr);
         });
       }
@@ -982,27 +1119,53 @@
           );
           return;
         }
-        list.forEach(function (tpl) {
+        list.forEach(function (tpl, idx) {
           var id = tpl._id;
           var wk = Number(tpl.week) || Number(tpl.order) || 1;
           var tplLines = String(tpl.timeline || ('Week ' + wk)).split('\n');
           var tplMainLabel = (tplLines[0] || ('Week ' + wk)).trim();
           var tplSubLabel = tplLines.slice(1).join('\n').trim();
+          var tdOrder = h('td', { class: 'font-semibold align-top whitespace-nowrap' },
+            h('span', {
+              class: 'drag-handle text-base-content/40 hover:text-primary mr-1.5',
+              title: i18n.t('按住拖曳以調整順序', 'Drag to reorder')
+            }, h('i', { class: 'fa-solid fa-grip-vertical text-xs', 'aria-hidden': 'true' })),
+            String(wk)
+          );
           var tdTplTimeline = h('td', { class: 'align-top space-y-1' },
             h('span', { class: 'badge badge-primary badge-sm font-semibold px-2.5 py-2 rounded-lg', text: tplMainLabel })
           );
           if (tplSubLabel) {
             tdTplTimeline.appendChild(h('div', { class: 'text-[11px] text-base-content/70 whitespace-pre-line', text: tplSubLabel }));
           }
-          var tr = h('tr', { class: 'hover:bg-base-200/40' },
-            h('td', { class: 'font-semibold align-top', text: String(wk) }),
+
+          var upTplBtn = h('button', {
+            type: 'button',
+            class: 'btn btn-ghost btn-xs btn-square',
+            title: i18n.t('上移 (對調)', 'Move Up'),
+            onclick: function () { reorderTemplateList(activeTplSetName, idx, idx - 1); }
+          }, h('i', { class: 'fa-solid fa-arrow-up text-xs', 'aria-hidden': 'true' }));
+          if (idx === 0) upTplBtn.disabled = true;
+
+          var downTplBtn = h('button', {
+            type: 'button',
+            class: 'btn btn-ghost btn-xs btn-square',
+            title: i18n.t('下移 (對調)', 'Move Down'),
+            onclick: function () { reorderTemplateList(activeTplSetName, idx, idx + 1); }
+          }, h('i', { class: 'fa-solid fa-arrow-down text-xs', 'aria-hidden': 'true' }));
+          if (idx === list.length - 1) downTplBtn.disabled = true;
+
+          var tr = h('tr', { class: 'hover:bg-base-200/40', draggable: 'true' },
+            tdOrder,
             tdTplTimeline,
             h('td', { class: 'align-top font-semibold', text: tpl.phase || '' }),
             h('td', { class: 'whitespace-pre-wrap align-top text-base-content/80', text: tpl.keyTopics || '' }),
             h('td', { class: 'whitespace-pre-wrap align-top text-base-content/80', text: tpl.resources || '-' }),
             h('td', { class: 'whitespace-pre-wrap align-top text-base-content/80', text: tpl.remarks || '-' }),
             h('td', { class: 'align-top text-center' },
-              h('div', { class: 'flex items-center justify-center gap-1' },
+              h('div', { class: 'flex items-center justify-center gap-0.5' },
+                upTplBtn,
+                downTplBtn,
                 h('button', {
                   type: 'button',
                   class: 'btn btn-ghost btn-xs btn-square',
@@ -1024,6 +1187,41 @@
               )
             )
           );
+          tr.addEventListener('dragstart', function (ev) {
+            if (ev.target && ev.target.tagName === 'BUTTON') {
+              ev.preventDefault();
+              return;
+            }
+            draggingTplIdx = idx;
+            tr.classList.add('dragging-row');
+            if (ev.dataTransfer) {
+              ev.dataTransfer.effectAllowed = 'move';
+              ev.dataTransfer.setData('text/plain', String(idx));
+            }
+          });
+          tr.addEventListener('dragend', function () {
+            draggingTplIdx = null;
+            tr.classList.remove('dragging-row');
+            tplTableBody.querySelectorAll('.drag-over-row').forEach(function (el) { el.classList.remove('drag-over-row'); });
+          });
+          tr.addEventListener('dragover', function (ev) {
+            if (draggingTplIdx === null || draggingTplIdx === idx) return;
+            ev.preventDefault();
+            if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+            tr.classList.add('drag-over-row');
+          });
+          tr.addEventListener('dragleave', function () {
+            tr.classList.remove('drag-over-row');
+          });
+          tr.addEventListener('drop', function (ev) {
+            ev.preventDefault();
+            tr.classList.remove('drag-over-row');
+            var from = draggingTplIdx;
+            draggingTplIdx = null;
+            if (from !== null && from !== idx) {
+              reorderTemplateList(activeTplSetName, from, idx);
+            }
+          });
           tplTableBody.appendChild(tr);
         });
       }
