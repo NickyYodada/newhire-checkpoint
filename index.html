@@ -151,11 +151,23 @@
         <div class="card bg-base-100 shadow-sm border border-base-300">
           <div class="card-body p-4 space-y-3">
             <div class="flex items-center justify-between gap-2 flex-wrap">
-              <h2 id="weekTaskTitle" class="card-title text-base">
-                <i class="fa-solid fa-table-list text-primary" aria-hidden="true"></i>
-                <span data-i18n-zh="讀書計畫課綱總覽 (Study Plan &amp; Milestones)" data-i18n-en="Study Plan &amp; Milestones">讀書計畫課綱總覽 (Study Plan &amp; Milestones)</span>
-              </h2>
-              <span id="weekProgressBadge" class="badge badge-soft badge-primary badge-sm">0 / 0</span>
+              <div class="flex items-center gap-2 flex-wrap">
+                <h2 id="weekTaskTitle" class="card-title text-base">
+                  <i class="fa-solid fa-table-list text-primary" aria-hidden="true"></i>
+                  <span data-i18n-zh="讀書計畫課綱總覽 (Study Plan &amp; Milestones)" data-i18n-en="Study Plan &amp; Milestones">讀書計畫課綱總覽 (Study Plan &amp; Milestones)</span>
+                </h2>
+                <span id="weekProgressBadge" class="badge badge-soft badge-primary badge-sm">0 / 0</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button id="copyTableBtn" type="button" class="btn btn-xs btn-outline gap-1">
+                  <i class="fa-regular fa-copy" aria-hidden="true"></i>
+                  <span id="copyTableBtnLabel" data-i18n-zh="複製表格" data-i18n-en="Copy Table">複製表格</span>
+                </button>
+                <button id="exportPptBtn" type="button" class="btn btn-xs btn-soft btn-accent gap-1">
+                  <i class="fa-solid fa-file-powerpoint" aria-hidden="true"></i>
+                  <span id="exportPptBtnLabel" data-i18n-zh="產生 PPT" data-i18n-en="Export PPT">產生 PPT</span>
+                </button>
+              </div>
             </div>
 
             <div id="emptyTaskState" class="text-sm text-base-content/60 py-6 text-center bg-base-200/40 rounded-box" hidden></div>

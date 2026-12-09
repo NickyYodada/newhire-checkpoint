@@ -171,6 +171,10 @@
       var addTaskBtn = $('addTaskBtn');
       var weekTaskTitle = $('weekTaskTitle');
       var weekProgressBadge = $('weekProgressBadge');
+      var copyTableBtn = $('copyTableBtn');
+      var copyTableBtnLabel = $('copyTableBtnLabel');
+      var exportPptBtn = $('exportPptBtn');
+      var exportPptBtnLabel = $('exportPptBtnLabel');
       var emptyTaskState = $('emptyTaskState');
       var tableWrap = $('tableWrap');
       var taskTableBody = $('taskTableBody');
@@ -240,6 +244,333 @@
       var draggingTaskIdx = null;
       var draggingTplIdx = null;
 
+      // 動態載入鎖定版本的 PptxGenJS@3.12.0 CDN 套件
+      var pptxLibPromise = null;
+      function loadPptxGenLib() {
+        if (window.PptxGenJS) return Promise.resolve(window.PptxGenJS);
+        if (pptxLibPromise) return pptxLibPromise;
+        pptxLibPromise = new Promise(function (resolve, reject) {
+          var s = document.createElement('script');
+          s.src = 'https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js';
+          s.onload = function () {
+            if (window.PptxGenJS) resolve(window.PptxGenJS);
+            else reject(new Error('PptxGenJS 載入失敗'));
+          };
+          s.onerror = function () {
+            pptxLibPromise = null;
+            reject(new Error(i18n.t('無法從 CDN 載入 PptxGenJS (3.12.0)，請確認網路連線。', 'Failed to load PptxGenJS (3.12.0) from CDN.')));
+          };
+          document.head.appendChild(s);
+        });
+        return pptxLibPromise;
+      }
+
+      function getFilteredStudyTasks() {
+        if (!selectedHireId) return [];
+        var activeTpl = getActiveTemplateForHire(selectedHireId);
+        var allTasks = getHireTasks(selectedHireId, activeTpl);
+        return selectedFilter === 'all'
+          ? allTasks
+          : allTasks.filter(function (t) { return Number(t.data.week) === Number(selectedFilter); });
+      }
+
+      // 複製表格為 Rich HTML + TSV，支援直接貼上至 Outlook / Teams / Word / PPT / Excel
+      function copyStudyPlanTable() {
+        var rows = getFilteredStudyTasks();
+        if (!rows.length) {
+          showErr(new Error(i18n.t('目前沒有可複製的課綱階段資料。', 'No study stages to copy.')));
+          return;
+        }
+        var hr = hiresMap[selectedHireId] || {};
+        var activeTpl = getActiveTemplateForHire(selectedHireId);
+        var revs = getHireReviews(selectedHireId, activeTpl);
+
+        var headers = ['Timeline / Date Range', 'Phase / Domain', 'Key Topics & Hands-on Tasks', 'Resources & Format', 'Remarks / Milestones', 'Status'];
+        var tsvLines = [headers.join('\t')];
+
+        var tbl = document.createElement('table');
+        tbl.setAttribute('border', '1');
+        tbl.setAttribute('cellpadding', '6');
+        tbl.setAttribute('cellspacing', '0');
+        tbl.style.borderCollapse = 'collapse';
+        tbl.style.fontFamily = 'Segoe UI, Microsoft JhengHei, sans-serif';
+        tbl.style.fontSize = '10pt';
+        tbl.style.width = '100%';
+
+        var thead = document.createElement('thead');
+        var trHead = document.createElement('tr');
+        headers.forEach(function (hd) {
+          var th = document.createElement('th');
+          th.textContent = hd;
+          th.style.backgroundColor = '#312E81';
+          th.style.color = '#FFFFFF';
+          th.style.border = '1px solid #CBD5E1';
+          th.style.textAlign = 'left';
+          th.style.padding = '8px';
+          trHead.appendChild(th);
+        });
+        thead.appendChild(trHead);
+        tbl.appendChild(thead);
+
+        var tbody = document.createElement('tbody');
+        rows.forEach(function (item, rIdx) {
+          var t = item.data;
+          var wk = Number(t.week) || (rIdx + 1);
+          var stKey = TASK_STATUS_META[t.status] ? t.status : 'pending';
+          var stLabel = TASK_STATUS_META[stKey].label;
+          var wkRev = revs[wk];
+          if (wkRev && EVAL_META[wkRev.data.status]) {
+            var evMeta = EVAL_META[wkRev.data.status];
+            stLabel += '\n[Mentor: ' + i18n.t(evMeta.labelZh, evMeta.labelEn) + ']';
+          }
+
+          var dateRangeStr = (t.startDate || t.endDate) ? ('\n(' + (t.startDate || '?') + ' ~ ' + (t.endDate || '?') + ')') : '';
+          var colTimeline = (t.timeline || ('Week ' + wk)) + dateRangeStr;
+          var colPhase = t.phase || t.title || '';
+          var colTopics = t.keyTopics || t.traineeNote || '';
+          var colRes = (t.resources || '') + (t.resourceUrl ? ((t.resources ? '\n' : '') + t.resourceUrl) : '');
+          var colRemarks = t.remarks || '';
+
+          var cols = [colTimeline, colPhase, colTopics, colRes || '-', colRemarks || '-', stLabel];
+          tsvLines.push(cols.map(function (c) { return String(c).replace(/\r?\n/g, ' / ').replace(/\t/g, ' '); }).join('\t'));
+
+          var tr = document.createElement('tr');
+          cols.forEach(function (cText, cIdx) {
+            var td = document.createElement('td');
+            td.style.border = '1px solid #CBD5E1';
+            td.style.verticalAlign = 'top';
+            td.style.padding = '8px';
+            td.style.backgroundColor = (rIdx % 2 === 1) ? '#F8FAFC' : '#FFFFFF';
+            if (cIdx === 0 || cIdx === 1) td.style.fontWeight = 'bold';
+            var lines = String(cText).split('\n');
+            lines.forEach(function (ln, lIdx) {
+              if (lIdx > 0) td.appendChild(document.createElement('br'));
+              td.appendChild(document.createTextNode(ln));
+            });
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+
+        var wrapper = document.createElement('div');
+        var titleP = document.createElement('p');
+        titleP.style.fontFamily = 'Segoe UI, Microsoft JhengHei, sans-serif';
+        titleP.style.fontWeight = 'bold';
+        titleP.textContent = (hr.name || 'New Hire') + ' — ' + activeTpl + ' ' + i18n.t('讀書計畫課綱總覽', 'Study Plan & Milestones');
+        wrapper.appendChild(titleP);
+        wrapper.appendChild(tbl);
+
+        var htmlStr = new XMLSerializer().serializeToString(wrapper);
+        var plainStr = tsvLines.join('\n');
+
+        var copyPromise;
+        if (navigator.clipboard && window.ClipboardItem) {
+          var itemData = new ClipboardItem({
+            'text/html': new Blob([htmlStr], { type: 'text/html' }),
+            'text/plain': new Blob([plainStr], { type: 'text/plain' })
+          });
+          copyPromise = navigator.clipboard.write([itemData]);
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
+          copyPromise = navigator.clipboard.writeText(plainStr);
+        } else {
+          return;
+        }
+
+        copyPromise.then(function () {
+          if (copyTableBtnLabel) {
+            copyTableBtnLabel.textContent = i18n.t('已複製！', 'Copied!');
+            setTimeout(function () {
+              copyTableBtnLabel.textContent = i18n.t('複製表格', 'Copy Table');
+            }, 2000);
+          }
+        }).catch(showErr);
+      }
+
+      // 產生並下載 PowerPoint (.pptx)：包含封面頁、6 欄課綱總覽表格頁、各階段詳情與 Mentor 評語頁
+      function exportStudyPlanPpt() {
+        var rows = getFilteredStudyTasks();
+        if (!rows.length) {
+          showErr(new Error(i18n.t('目前沒有可匯出的課綱階段資料。', 'No study stages to export.')));
+          return;
+        }
+        var hr = hiresMap[selectedHireId] || {};
+        var activeTpl = getActiveTemplateForHire(selectedHireId);
+        var revs = getHireReviews(selectedHireId, activeTpl);
+        var doneCount = rows.filter(function (t) { return isTaskDone(t.data.status); }).length;
+        var rate = rows.length ? Math.round((doneCount / rows.length) * 100) : 0;
+
+        if (exportPptBtn) exportPptBtn.disabled = true;
+        if (exportPptBtnLabel) exportPptBtnLabel.textContent = i18n.t('產生中…', 'Generating…');
+
+        loadPptxGenLib().then(function (PptxGenJS) {
+          var pptx = new PptxGenJS();
+          pptx.layout = 'LAYOUT_WIDE'; // 13.33 x 7.5 inches
+          pptx.author = hr.mentor || 'NewHire Checkpoint';
+          pptx.title = (hr.name || 'NewHire') + ' - Study Plan & Checkpoint';
+
+          // ── Slide 1：封面頁（新人資訊＆總體進度）──
+          var slideCover = pptx.addSlide();
+          slideCover.background = { color: '1E1B4B' };
+          slideCover.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.35, h: 7.5, fill: { color: '6366F1' } });
+          slideCover.addText(i18n.t('新人讀書計畫與週進度評估', 'New-Hire Study Plan & Weekly Checkpoint'), {
+            x: 0.9, y: 1.3, w: 11.5, h: 0.9, fontSize: 32, bold: true, color: 'FFFFFF', fontFace: 'Microsoft JhengHei'
+          });
+          slideCover.addText('Study Plan & Milestones · ' + activeTpl + ' Curriculum', {
+            x: 0.9, y: 2.2, w: 11.5, h: 0.5, fontSize: 16, color: 'A5B4FC', fontFace: 'Segoe UI'
+          });
+
+          var infoCards = [
+            { label: i18n.t('新人 / 部門', 'New Hire / Dept'), val: (hr.name || '-') + ' (' + (hr.roleTitle || activeTpl) + ')' },
+            { label: i18n.t('指導 Mentor', 'Assigned Mentor'), val: hr.mentor || '-' },
+            { label: i18n.t('到職日期', 'Start Date'), val: hr.startDate || '-' },
+            { label: i18n.t('階段完成率', 'Completion Rate'), val: rate + '% (' + doneCount + '/' + rows.length + ')' }
+          ];
+          infoCards.forEach(function (card, idx) {
+            var cx = 0.9 + idx * 2.9;
+            slideCover.addShape(pptx.ShapeType.roundRect, {
+              x: cx, y: 3.6, w: 2.7, h: 1.7, rectRadius: 0.08,
+              fill: { color: '312E81' }, line: { color: '4F46E5', pt: 1 }
+            });
+            slideCover.addText(card.label, {
+              x: cx + 0.2, y: 3.8, w: 2.3, h: 0.4, fontSize: 11, color: 'C7D2FE', fontFace: 'Microsoft JhengHei'
+            });
+            slideCover.addText(card.val, {
+              x: cx + 0.2, y: 4.3, w: 2.3, h: 0.8, fontSize: 16, bold: true, color: 'FFFFFF', fontFace: 'Microsoft JhengHei'
+            });
+          });
+          slideCover.addText('Generated on ' + new Date().toISOString().slice(0, 10), {
+            x: 0.9, y: 6.6, w: 11.5, h: 0.4, fontSize: 10, color: '94A3B8', fontFace: 'Segoe UI'
+          });
+
+          // ── Slide 2+：6 欄讀書計畫課綱總覽表格頁（每頁最多 3 列避免擠壓）──
+          var chunkSize = 3;
+          for (var c = 0; c < rows.length; c += chunkSize) {
+            var chunk = rows.slice(c, c + chunkSize);
+            var slideTbl = pptx.addSlide();
+            slideTbl.background = { color: 'F8FAFC' };
+            var pageSuffix = rows.length > chunkSize ? (' (' + (Math.floor(c / chunkSize) + 1) + '/' + Math.ceil(rows.length / chunkSize) + ')') : '';
+            slideTbl.addText(
+              (hr.name || 'New Hire') + ' — ' + i18n.t('讀書計畫課綱總覽 (Study Plan & Milestones)', 'Study Plan & Milestones') + pageSuffix,
+              { x: 0.5, y: 0.35, w: 12.3, h: 0.5, fontSize: 18, bold: true, color: '1E1B4B', fontFace: 'Microsoft JhengHei' }
+            );
+
+            var tableRows = [[
+              { text: 'Timeline', options: { bold: true, fill: { color: '312E81' }, color: 'FFFFFF', fontSize: 10 } },
+              { text: 'Phase / Domain', options: { bold: true, fill: { color: '312E81' }, color: 'FFFFFF', fontSize: 10 } },
+              { text: 'Key Topics & Hands-on Tasks', options: { bold: true, fill: { color: '312E81' }, color: 'FFFFFF', fontSize: 10 } },
+              { text: 'Resources & Format', options: { bold: true, fill: { color: '312E81' }, color: 'FFFFFF', fontSize: 10 } },
+              { text: 'Remarks / Milestones', options: { bold: true, fill: { color: '312E81' }, color: 'FFFFFF', fontSize: 10 } },
+              { text: 'Status', options: { bold: true, fill: { color: '312E81' }, color: 'FFFFFF', fontSize: 10, align: 'center' } }
+            ]];
+
+            chunk.forEach(function (item, idxInChunk) {
+              var t = item.data;
+              var wk = Number(t.week) || 1;
+              var stKey = TASK_STATUS_META[t.status] ? t.status : 'pending';
+              var stLabel = TASK_STATUS_META[stKey].label;
+              var dateStr = (t.startDate || t.endDate) ? ('\n' + (t.startDate || '?') + ' ~ ' + (t.endDate || '?')) : '';
+              var rowBg = (idxInChunk % 2 === 1) ? 'F1F5F9' : 'FFFFFF';
+              var stColor = stKey === 'completed' || stKey === 'done' ? '15803D' : (stKey === 'final_eval' ? '4338CA' : 'B45309');
+
+              tableRows.push([
+                { text: (t.timeline || ('Week ' + wk)) + dateStr, options: { bold: true, fill: { color: rowBg }, color: '312E81', fontSize: 9.5, valign: 'top' } },
+                { text: t.phase || t.title || '', options: { bold: true, fill: { color: rowBg }, color: '0F172A', fontSize: 10, valign: 'top' } },
+                { text: t.keyTopics || t.traineeNote || '', options: { fill: { color: rowBg }, color: '334155', fontSize: 9, valign: 'top' } },
+                { text: (t.resources || '-') + (t.resourceUrl ? ('\n' + t.resourceUrl) : ''), options: { fill: { color: rowBg }, color: '334155', fontSize: 9, valign: 'top' } },
+                { text: t.remarks || '-', options: { fill: { color: rowBg }, color: '475569', fontSize: 9, valign: 'top' } },
+                { text: stLabel, options: { bold: true, fill: { color: rowBg }, color: stColor, fontSize: 9.5, align: 'center', valign: 'middle' } }
+              ]);
+            });
+
+            slideTbl.addTable(tableRows, {
+              x: 0.5, y: 1.0, w: 12.33,
+              colW: [1.65, 2.05, 4.33, 1.55, 1.55, 1.2],
+              border: { type: 'solid', pt: 0.75, color: 'CBD5E1' },
+              fontFace: 'Microsoft JhengHei',
+              autoPage: false
+            });
+          }
+
+          // ── Slide 3+：各階段詳情與 Mentor 進度評估 (Checkpoint) 頁 ──
+          rows.forEach(function (item) {
+            var t = item.data;
+            var wk = Number(t.week) || 1;
+            var stKey = TASK_STATUS_META[t.status] ? t.status : 'pending';
+            var stLabel = TASK_STATUS_META[stKey].label;
+            var wkRev = revs[wk] ? revs[wk].data : null;
+            var mainWeek = String(t.timeline || ('Week ' + wk)).split('\n')[0].trim();
+            var dateStr = (t.startDate || t.endDate) ? ((t.startDate || '?') + ' ~ ' + (t.endDate || '?')) : '';
+
+            var s = pptx.addSlide();
+            s.background = { color: 'F8FAFC' };
+
+            // 頂部標題列
+            s.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.33, h: 1.05, fill: { color: '1E1B4B' } });
+            s.addText(mainWeek + ' · ' + (t.phase || t.title || ''), {
+              x: 0.6, y: 0.18, w: 9.8, h: 0.45, fontSize: 20, bold: true, color: 'FFFFFF', fontFace: 'Microsoft JhengHei'
+            });
+            s.addText((dateStr ? ('Date: ' + dateStr + '   |   ') : '') + 'Status: ' + stLabel, {
+              x: 0.6, y: 0.62, w: 9.8, h: 0.3, fontSize: 11, color: 'A5B4FC', fontFace: 'Segoe UI'
+            });
+
+            // 左側卡片：Key Topics & Resources
+            s.addShape(pptx.ShapeType.roundRect, {
+              x: 0.5, y: 1.3, w: 6.8, h: 5.7, rectRadius: 0.06,
+              fill: { color: 'FFFFFF' }, line: { color: 'E2E8F0', pt: 1 }
+            });
+            s.addText('Key Topics & Hands-on Tasks', {
+              x: 0.75, y: 1.45, w: 6.3, h: 0.35, fontSize: 13, bold: true, color: '312E81', fontFace: 'Segoe UI'
+            });
+            s.addText(t.keyTopics || t.traineeNote || '-', {
+              x: 0.75, y: 1.85, w: 6.3, h: 3.3, fontSize: 11, color: '1E293B', valign: 'top', fontFace: 'Microsoft JhengHei'
+            });
+            s.addText('Resources: ' + (t.resources || '-') + '\nRemarks / Milestones: ' + (t.remarks || '-'), {
+              x: 0.75, y: 5.3, w: 6.3, h: 1.5, fontSize: 10.5, color: '475569', valign: 'top', fontFace: 'Microsoft JhengHei'
+            });
+
+            // 右側卡片：Mentor 階段進度評估 (Checkpoint)
+            s.addShape(pptx.ShapeType.roundRect, {
+              x: 7.55, y: 1.3, w: 5.28, h: 5.7, rectRadius: 0.06,
+              fill: { color: 'FFFFFF' }, line: { color: 'E2E8F0', pt: 1 }
+            });
+            s.addText(i18n.t('Mentor 階段進度評估 (Checkpoint)', 'Mentor Stage Checkpoint'), {
+              x: 7.8, y: 1.45, w: 4.8, h: 0.35, fontSize: 13, bold: true, color: '4F46E5', fontFace: 'Microsoft JhengHei'
+            });
+
+            if (wkRev) {
+              var evMeta = EVAL_META[wkRev.status] || EVAL_META.on_track;
+              var evText = i18n.t(evMeta.labelZh, evMeta.labelEn);
+              s.addText(i18n.t('評估狀態：', 'Evaluation: ') + evText + '   (' + (wkRev.mentorName || hr.mentor || '-') + ')', {
+                x: 7.8, y: 1.9, w: 4.8, h: 0.4, fontSize: 11.5, bold: true, color: '0F172A', fontFace: 'Microsoft JhengHei'
+              });
+              s.addText(i18n.t('Mentor 週評語與回饋：', 'Mentor Feedback & Action Items:'), {
+                x: 7.8, y: 2.4, w: 4.8, h: 0.3, fontSize: 10.5, bold: true, color: '64748B', fontFace: 'Microsoft JhengHei'
+              });
+              s.addText(wkRev.mentorComment || i18n.t('（無評語）', '(No comments)'), {
+                x: 7.8, y: 2.75, w: 4.8, h: 1.85, fontSize: 10.5, color: '1E293B', valign: 'top', fontFace: 'Microsoft JhengHei'
+              });
+              s.addText(i18n.t('新人本階段心得與提問：', 'New Hire Reflection:'), {
+                x: 7.8, y: 4.75, w: 4.8, h: 0.3, fontSize: 10.5, bold: true, color: '64748B', fontFace: 'Microsoft JhengHei'
+              });
+              s.addText(wkRev.traineeSummary || i18n.t('（尚無填寫心得）', '(No reflection yet)'), {
+                x: 7.8, y: 5.1, w: 4.8, h: 1.6, fontSize: 10.5, color: '1E293B', valign: 'top', fontFace: 'Microsoft JhengHei'
+              });
+            } else {
+              s.addText(i18n.t('本階段尚未填寫 Mentor 進度評估紀錄。', 'No Mentor checkpoint recorded for this stage yet.'), {
+                x: 7.8, y: 2.3, w: 4.8, h: 1.2, fontSize: 11, color: '94A3B8', valign: 'top', fontFace: 'Microsoft JhengHei'
+              });
+            }
+          });
+
+          var safeHire = String(hr.name || 'NewHire').replace(/[^A-Za-z0-9_\u4e00-\u9fa5-]/g, '_');
+          var fileName = 'NewHire_StudyPlan_' + safeHire + '_' + activeTpl + '.pptx';
+          return pptx.writeFile({ fileName: fileName });
+        }).catch(showErr).finally(function () {
+          if (exportPptBtn) exportPptBtn.disabled = false;
+          if (exportPptBtnLabel) exportPptBtnLabel.textContent = i18n.t('產生 PPT', 'Export PPT');
+        });
+      }
       // 當兩筆階段/範本互換順序時，若首行是 "Week N"，自動同步為新的 "Week <newOrder>"
       function updateTimelineWeekNumber(rawTimeline, oldWk, newWk) {
         var lines = String(rawTimeline || ('Week ' + newWk)).split('\n');
@@ -1717,6 +2048,18 @@
           };
           isEditingReview = false;
           run(sync.save(COL_REVIEWS, id, payload));
+        });
+      }
+
+      if (copyTableBtn) {
+        copyTableBtn.addEventListener('click', function () {
+          copyStudyPlanTable();
+        });
+      }
+
+      if (exportPptBtn) {
+        exportPptBtn.addEventListener('click', function () {
+          exportStudyPlanPpt();
         });
       }
 
