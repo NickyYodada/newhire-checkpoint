@@ -19,11 +19,12 @@
   };
 
   var TASK_STATUS_META = {
-    pending: { label: '⏳ Pending', badge: 'badge-warning badge-soft', next: 'completed', isDone: false },
+    pending: { label: '⏳ Pending', badge: 'badge-warning badge-soft', next: 'carry_over', isDone: false },
+    carry_over: { label: '🔄 Carry Over', badge: 'badge-info badge-soft', next: 'completed', isDone: false },
     completed: { label: '✅ Completed', badge: 'badge-success badge-soft', next: 'pending', isDone: true },
     final_eval: { label: '🏁 Final Evaluation', badge: 'badge-primary badge-soft', next: 'completed', isDone: false },
-    todo: { label: '⏳ Pending', badge: 'badge-warning badge-soft', next: 'completed', isDone: false },
-    in_progress: { label: '⏳ Pending', badge: 'badge-warning badge-soft', next: 'completed', isDone: false },
+    todo: { label: '⏳ Pending', badge: 'badge-warning badge-soft', next: 'carry_over', isDone: false },
+    in_progress: { label: '🔄 Carry Over', badge: 'badge-info badge-soft', next: 'completed', isDone: false },
     done: { label: '✅ Completed', badge: 'badge-success badge-soft', next: 'pending', isDone: true }
   };
 
@@ -471,7 +472,9 @@
               var stLabel = TASK_STATUS_META[stKey].label;
               var dateStr = (t.startDate || t.endDate) ? ('\n' + (t.startDate || '?') + ' ~ ' + (t.endDate || '?')) : '';
               var rowBg = (idxInChunk % 2 === 1) ? 'F1F5F9' : 'FFFFFF';
-              var stColor = stKey === 'completed' || stKey === 'done' ? '15803D' : (stKey === 'final_eval' ? '4338CA' : 'B45309');
+              var stColor = stKey === 'completed' || stKey === 'done'
+                ? '15803D'
+                : (stKey === 'final_eval' ? '4338CA' : (stKey === 'carry_over' ? '0284C7' : 'B45309'));
 
               tableRows.push([
                 { text: (t.timeline || ('Week ' + wk)) + dateStr, options: { bold: true, fill: { color: rowBg }, color: '312E81', fontSize: 9.5, valign: 'top' } },
@@ -1230,7 +1233,7 @@
           var statusBtn = h('button', {
             type: 'button',
             class: 'badge badge-sm whitespace-nowrap ' + stMeta.badge + (canWrite ? ' cursor-pointer hover:opacity-80' : ''),
-            title: canWrite ? i18n.t('點擊快速切換完成狀態 (Completed / Pending)', 'Click to toggle status (Completed / Pending)') : '',
+            title: canWrite ? i18n.t('點擊快速切換狀態 (Pending → Carry Over → Completed)', 'Click to cycle status (Pending → Carry Over → Completed)') : '',
             onclick: function () {
               if (!canWrite) return;
               run(sync.save(COL_TASKS, id, { status: stMeta.next, updatedAt: Date.now() }));
